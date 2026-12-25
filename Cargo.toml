@@ -12,7 +12,7 @@ argon2 = "0.5"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["macros"] }
 hex = "0.4"
-rand = "0.8"
+rand = "0.10"
 sha2 = "0.10"
 time = { version = "0.3", features = ["formatting"] }
 serde = { version = "1", features = ["derive"] }
