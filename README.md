@@ -30,7 +30,8 @@ Implemented:
 - Sonarr v3-compatible series CRUD with `SeriesResource`, season monitoring,
   validation arrays, 201/202 status codes, and `Location` headers
 - Provider-style indexer CRUD for Newznab/Torznab with schema templates, test
-  endpoint, `?forceSave=true` support, and masked secret fields
+  endpoint, `?forceSave=true` support, and masked secret fields (secret-like
+  names, including `_`/`-` variants, with any non-empty value)
 - System status resource compatible with Sonarr v3
 - Empty queue paging envelope
 - Session-cookie and API-key authentication with first-run setup

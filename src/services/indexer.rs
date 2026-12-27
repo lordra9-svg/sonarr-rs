@@ -348,7 +348,7 @@ impl IndexerService {
 }
 
 pub fn is_secret_field(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+    let lower = name.to_ascii_lowercase().replace(['_', '-'], "");
 
     lower.contains("apikey")
         || lower.contains("password")
@@ -637,6 +637,9 @@ mod tests {
     fn detects_secret_field_names() {
         assert!(is_secret_field("apiKey"));
         assert!(is_secret_field("APIKEY"));
+        assert!(is_secret_field("api_key"));
+        assert!(is_secret_field("api-key"));
+        assert!(is_secret_field("X-API-Key"));
         assert!(is_secret_field("prowlarrApiKey"));
         assert!(is_secret_field("password"));
         assert!(is_secret_field("passwordHash"));
