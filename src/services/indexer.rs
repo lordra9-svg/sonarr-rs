@@ -64,8 +64,11 @@ impl IndexerService {
         let name = validate_name(input.name.as_deref(), &mut errors);
         let implementation = validate_implementation(input.implementation.as_deref(), &mut errors);
         let config_contract = match input.config_contract.as_deref() {
-            None => Some(default_config_contract(implementation.as_deref())),
             Some(value) => validate_config_contract(value, &mut errors),
+            None => implementation.as_deref().and_then(|implementation| {
+                let contract = default_config_contract(Some(implementation));
+                validate_config_contract(&contract, &mut errors)
+            }),
         };
         let priority = validate_priority(input.priority.unwrap_or(DEFAULT_PRIORITY), &mut errors);
         let tags =
@@ -112,70 +115,97 @@ impl IndexerService {
     }
 
     pub async fn update(&self, id: i64, input: IndexerInput) -> Result<Indexer, ServiceError> {
-        let existing = self.get(id).await?;
-        let mut errors = Vec::new();
-        let name = match input.name.as_deref() {
-            Some(value) => validate_name(Some(value), &mut errors),
-            None => None,
-        };
-        let implementation = match input.implementation.as_deref() {
-            Some(value) => validate_implementation(Some(value), &mut errors),
-            None => None,
-        };
-        let config_contract = match input.config_contract.as_deref() {
-            Some(value) => validate_config_contract(value, &mut errors),
-            None => None,
-        };
-        let priority = match input.priority {
-            Some(value) => validate_priority(value, &mut errors),
-            None => None,
-        };
-        let tags = match input.tags.as_deref() {
-            Some(tags) => validate_tags(tags, &mut errors),
-            None => None,
-        };
-        let fields = match input.fields.as_ref() {
-            None | Some(Value::Null) => None,
-            Some(raw) => {
-                let (fields, field_errors) = parse_fields(raw, Some(&existing.fields));
-                errors.extend(field_errors);
-                Some(fields)
+        const MAX_ATTEMPTS: usize = 5;
+
+        for attempt in 0..MAX_ATTEMPTS {
+            let existing = match self.repository.get(id).await? {
+                Some(existing) => existing,
+                None => return Err(ServiceError::NotFound(format!("indexer {id}"))),
+            };
+            let mut errors = Vec::new();
+            let name = match input.name.as_deref() {
+                Some(value) => validate_name(Some(value), &mut errors),
+                None => None,
+            };
+            let implementation = match input.implementation.as_deref() {
+                Some(value) => validate_implementation(Some(value), &mut errors),
+                None => None,
+            };
+            let config_contract = match input.config_contract.as_deref() {
+                Some(value) => validate_config_contract(value, &mut errors),
+                None => None,
+            };
+            let priority = match input.priority {
+                Some(value) => validate_priority(value, &mut errors),
+                None => None,
+            };
+            let tags = match input.tags.as_deref() {
+                Some(tags) => validate_tags(tags, &mut errors),
+                None => None,
+            };
+            let fields = match input.fields.as_ref() {
+                None | Some(Value::Null) => None,
+                Some(raw) => {
+                    let (fields, field_errors) = parse_fields(raw, Some(&existing.fields));
+                    errors.extend(field_errors);
+                    Some(fields)
+                }
+            };
+
+            if let Some(name) = name.as_deref() {
+                self.ensure_unique_name(name, Some(existing.id), &mut errors)
+                    .await?;
             }
-        };
 
-        if let Some(name) = name.as_deref() {
-            self.ensure_unique_name(name, Some(existing.id), &mut errors)
-                .await?;
-        }
-
-        if !errors.is_empty() {
-            return Err(ServiceError::Validation(errors));
-        }
-
-        let changes = IndexerChanges {
-            name: name.clone(),
-            implementation,
-            config_contract,
-            enable_rss: input.enable_rss,
-            enable_automatic_search: input.enable_automatic_search,
-            enable_interactive_search: input.enable_interactive_search,
-            priority,
-            download_client_id: input.download_client_id,
-            tags,
-            fields,
-            updated_at: now_rfc3339(),
-        };
-
-        match self.repository.update(id, changes).await {
-            Ok(Some(indexer)) => Ok(indexer),
-            Ok(None) => Err(ServiceError::NotFound(format!("indexer {id}"))),
-            Err(RepositoryError::Conflict) => {
-                Err(ServiceError::Validation(vec![duplicate_name_error(
-                    name.as_deref().unwrap_or(&existing.name),
-                )]))
+            if !errors.is_empty() {
+                return Err(ServiceError::Validation(errors));
             }
-            Err(error) => Err(error.into()),
+
+            let expected_fields = serde_json::to_string(&existing.fields).map_err(|error| {
+                ServiceError::Internal(anyhow::anyhow!("serializing indexer fields: {error}"))
+            })?;
+            let changes = IndexerChanges {
+                name: name.clone(),
+                implementation,
+                config_contract,
+                enable_rss: input.enable_rss,
+                enable_automatic_search: input.enable_automatic_search,
+                enable_interactive_search: input.enable_interactive_search,
+                priority,
+                download_client_id: input.download_client_id,
+                tags,
+                fields,
+                updated_at: now_rfc3339(),
+            };
+
+            match self
+                .repository
+                .update(id, changes, expected_fields, existing.updated_at.clone())
+                .await
+            {
+                Ok(Some(indexer)) => return Ok(indexer),
+                Ok(None) => {
+                    if self.repository.get(id).await?.is_none() {
+                        return Err(ServiceError::NotFound(format!("indexer {id}")));
+                    }
+                    if attempt + 1 == MAX_ATTEMPTS {
+                        return Err(ServiceError::Conflict(
+                            "indexer was changed concurrently; retry the update".to_string(),
+                        ));
+                    }
+                }
+                Err(RepositoryError::Conflict) => {
+                    return Err(ServiceError::Validation(vec![duplicate_name_error(
+                        name.as_deref().unwrap_or(&existing.name),
+                    )]));
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
+
+        Err(ServiceError::Conflict(
+            "indexer was changed concurrently; retry the update".to_string(),
+        ))
     }
 
     pub async fn delete(&self, id: i64) -> Result<(), ServiceError> {
@@ -260,8 +290,11 @@ impl IndexerService {
         let name = validate_name(input.name.as_deref(), &mut errors);
         let implementation = validate_implementation(input.implementation.as_deref(), &mut errors);
         let config_contract = match input.config_contract.as_deref() {
-            None => Some(default_config_contract(implementation.as_deref())),
             Some(value) => validate_config_contract(value, &mut errors),
+            None => implementation.as_deref().and_then(|implementation| {
+                let contract = default_config_contract(Some(implementation));
+                validate_config_contract(&contract, &mut errors)
+            }),
         };
         let priority = validate_priority(input.priority.unwrap_or(DEFAULT_PRIORITY), &mut errors);
         let tags =
@@ -660,5 +693,129 @@ mod tests {
         );
         assert!(errors.is_empty());
         assert_eq!(fields[0].value, Value::String("stored".to_string()));
+    }
+
+    struct RacingRepository {
+        inner: Arc<dyn IndexerRepository>,
+        raced: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl IndexerRepository for RacingRepository {
+        async fn list(&self) -> Result<Vec<Indexer>, RepositoryError> {
+            self.inner.list().await
+        }
+
+        async fn get(&self, id: i64) -> Result<Option<Indexer>, RepositoryError> {
+            let snapshot = self.inner.get(id).await?;
+            if !self.raced.swap(true, std::sync::atomic::Ordering::SeqCst)
+                && let Some(existing) = snapshot.as_ref()
+            {
+                let mut fields = existing.fields.clone();
+                for field in &mut fields {
+                    if field.name.eq_ignore_ascii_case("apiKey") {
+                        field.value = Value::String("new-key".to_string());
+                    }
+                }
+                let expected_fields = serde_json::to_string(&existing.fields)
+                    .map_err(|error| RepositoryError::Internal(error.into()))?;
+                let changes = IndexerChanges {
+                    name: None,
+                    implementation: None,
+                    config_contract: None,
+                    enable_rss: None,
+                    enable_automatic_search: None,
+                    enable_interactive_search: None,
+                    priority: None,
+                    download_client_id: None,
+                    tags: None,
+                    fields: Some(fields),
+                    updated_at: now_rfc3339(),
+                };
+                self.inner
+                    .update(id, changes, expected_fields, existing.updated_at.clone())
+                    .await?;
+            }
+            Ok(snapshot)
+        }
+
+        async fn get_by_name(&self, name: &str) -> Result<Option<Indexer>, RepositoryError> {
+            self.inner.get_by_name(name).await
+        }
+
+        async fn create(&self, indexer: NewIndexer) -> Result<Indexer, RepositoryError> {
+            self.inner.create(indexer).await
+        }
+
+        async fn update(
+            &self,
+            id: i64,
+            changes: IndexerChanges,
+            expected_fields: String,
+            expected_updated_at: String,
+        ) -> Result<Option<Indexer>, RepositoryError> {
+            self.inner
+                .update(id, changes, expected_fields, expected_updated_at)
+                .await
+        }
+
+        async fn delete(&self, id: i64) -> Result<bool, RepositoryError> {
+            self.inner.delete(id).await
+        }
+    }
+
+    #[tokio::test]
+    async fn masked_update_retries_when_secret_changes_concurrently() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let inner: Arc<dyn IndexerRepository> = Arc::new(
+            crate::repositories::sqlite::SqliteIndexerRepository::new(pool),
+        );
+        let racing: Arc<dyn IndexerRepository> = Arc::new(RacingRepository {
+            inner: inner.clone(),
+            raced: std::sync::atomic::AtomicBool::new(false),
+        });
+        let service = IndexerService::new(racing);
+        let created = service
+            .create(IndexerInput {
+                name: Some("Racing Indexer".to_string()),
+                implementation: Some("Newznab".to_string()),
+                fields: Some(serde_json::json!([
+                    {"name": "baseUrl", "value": "http://example.invalid"},
+                    {"name": "apiKey", "value": "old-key"}
+                ])),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let updated = service
+            .update(
+                created.id,
+                IndexerInput {
+                    fields: Some(serde_json::json!([
+                        {"name": "baseUrl", "value": "http://example.invalid"},
+                        {"name": "apiKey", "value": MASKED_VALUE}
+                    ])),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let key = updated
+            .fields
+            .iter()
+            .find(|field| field.name == "apiKey")
+            .unwrap()
+            .value
+            .clone();
+        assert_eq!(key, Value::String("new-key".to_string()));
+        let stored = inner.get(created.id).await.unwrap().unwrap();
+        let stored_key = stored
+            .fields
+            .iter()
+            .find(|field| field.name == "apiKey")
+            .unwrap()
+            .value
+            .clone();
+        assert_eq!(stored_key, Value::String("new-key".to_string()));
     }
 }
