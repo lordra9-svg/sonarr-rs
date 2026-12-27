@@ -1,7 +1,9 @@
 pub mod auth;
+pub mod indexer;
 pub mod series;
 
 pub use auth::{AuthService, AuthStatus, AuthUser};
+pub use indexer::IndexerService;
 pub use series::SeriesService;
 
 use serde::Serialize;

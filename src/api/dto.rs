@@ -1,6 +1,8 @@
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::models::Season;
+use crate::services::indexer::IndexerInput as IndexerServiceInput;
 use crate::services::series::{CreateSeriesInput, UpdateSeriesInput};
 
 #[derive(Debug, Deserialize, Default)]
@@ -78,4 +80,38 @@ impl SeriesInput {
 #[serde(rename_all = "camelCase")]
 pub struct ListSeriesQuery {
     pub tvdb_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexerInput {
+    pub id: Option<i64>,
+    pub name: Option<String>,
+    pub implementation: Option<String>,
+    pub config_contract: Option<String>,
+    pub enable_rss: Option<bool>,
+    pub enable_automatic_search: Option<bool>,
+    pub enable_interactive_search: Option<bool>,
+    pub priority: Option<i64>,
+    pub download_client_id: Option<i64>,
+    pub tags: Option<Vec<i64>>,
+    pub fields: Option<Value>,
+}
+
+impl IndexerInput {
+    pub fn into_service(self) -> IndexerServiceInput {
+        IndexerServiceInput {
+            id: self.id,
+            name: self.name,
+            implementation: self.implementation,
+            config_contract: self.config_contract,
+            enable_rss: self.enable_rss,
+            enable_automatic_search: self.enable_automatic_search,
+            enable_interactive_search: self.enable_interactive_search,
+            priority: self.priority,
+            download_client_id: self.download_client_id,
+            tags: self.tags,
+            fields: self.fields,
+        }
+    }
 }
