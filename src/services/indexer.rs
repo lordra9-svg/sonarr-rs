@@ -347,8 +347,24 @@ impl IndexerService {
     }
 }
 
+fn normalized_field_name(name: &str) -> String {
+    name.to_ascii_lowercase().replace(['_', '-'], "")
+}
+
+fn find_matching_field<'a>(fields: &'a [IndexerField], name: &str) -> Option<&'a IndexerField> {
+    fields
+        .iter()
+        .find(|field| field.name.eq_ignore_ascii_case(name))
+        .or_else(|| {
+            let normalized = normalized_field_name(name);
+            fields
+                .iter()
+                .find(|field| normalized_field_name(&field.name) == normalized)
+        })
+}
+
 pub fn is_secret_field(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase().replace(['_', '-'], "");
+    let lower = normalized_field_name(name);
 
     lower.contains("apikey")
         || lower.contains("password")
@@ -555,11 +571,7 @@ fn parse_fields(
 
         if is_secret_field(name) && value.as_str() == Some(MASKED_VALUE) {
             let preserved = existing
-                .and_then(|fields| {
-                    fields
-                        .iter()
-                        .find(|field| field.name.eq_ignore_ascii_case(name))
-                })
+                .and_then(|fields| find_matching_field(fields, name))
                 .filter(|field| has_value(&field.value))
                 .map(|field| field.value.clone());
             match preserved {
@@ -696,6 +708,21 @@ mod tests {
         );
         assert!(errors.is_empty());
         assert_eq!(fields[0].value, Value::String("stored".to_string()));
+    }
+
+    #[test]
+    fn masked_placeholder_restores_non_string_secret_with_normalized_name() {
+        let existing = vec![IndexerField {
+            order: 0,
+            name: "api_key".to_string(),
+            value: serde_json::json!(12345),
+        }];
+        let (fields, errors) = parse_fields(
+            &serde_json::json!([{"name": "apiKey", "value": MASKED_VALUE}]),
+            Some(&existing),
+        );
+        assert!(errors.is_empty());
+        assert_eq!(fields[0].value, serde_json::json!(12345));
     }
 
     struct RacingRepository {
