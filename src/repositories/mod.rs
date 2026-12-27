@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use crate::models::{Season, Series};
 
 pub mod auth;
+pub mod indexer;
 pub mod sqlite;
 
 #[derive(Debug, thiserror::Error)]
