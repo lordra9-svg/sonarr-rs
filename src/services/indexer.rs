@@ -347,8 +347,31 @@ impl IndexerService {
     }
 }
 
+fn normalized_field_name(name: &str) -> String {
+    name.to_ascii_lowercase().replace(['_', '-'], "")
+}
+
+fn find_matching_field<'a>(fields: &'a [IndexerField], name: &str) -> Option<&'a IndexerField> {
+    if let Some(field) = fields
+        .iter()
+        .find(|field| field.name.eq_ignore_ascii_case(name))
+    {
+        return Some(field);
+    }
+
+    let normalized = normalized_field_name(name);
+    let mut matches = fields
+        .iter()
+        .filter(|field| normalized_field_name(&field.name) == normalized);
+    let candidate = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(candidate)
+}
+
 pub fn is_secret_field(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+    let lower = normalized_field_name(name);
 
     lower.contains("apikey")
         || lower.contains("password")
@@ -555,11 +578,7 @@ fn parse_fields(
 
         if is_secret_field(name) && value.as_str() == Some(MASKED_VALUE) {
             let preserved = existing
-                .and_then(|fields| {
-                    fields
-                        .iter()
-                        .find(|field| field.name.eq_ignore_ascii_case(name))
-                })
+                .and_then(|fields| find_matching_field(fields, name))
                 .filter(|field| has_value(&field.value))
                 .map(|field| field.value.clone());
             match preserved {
@@ -637,6 +656,9 @@ mod tests {
     fn detects_secret_field_names() {
         assert!(is_secret_field("apiKey"));
         assert!(is_secret_field("APIKEY"));
+        assert!(is_secret_field("api_key"));
+        assert!(is_secret_field("api-key"));
+        assert!(is_secret_field("X-API-Key"));
         assert!(is_secret_field("prowlarrApiKey"));
         assert!(is_secret_field("password"));
         assert!(is_secret_field("passwordHash"));
@@ -693,6 +715,47 @@ mod tests {
         );
         assert!(errors.is_empty());
         assert_eq!(fields[0].value, Value::String("stored".to_string()));
+    }
+
+    #[test]
+    fn masked_placeholder_restores_non_string_secret_with_normalized_name() {
+        let existing = vec![IndexerField {
+            order: 0,
+            name: "api_key".to_string(),
+            value: serde_json::json!(12345),
+        }];
+        let (fields, errors) = parse_fields(
+            &serde_json::json!([{"name": "apiKey", "value": MASKED_VALUE}]),
+            Some(&existing),
+        );
+        assert!(errors.is_empty());
+        assert_eq!(fields[0].value, serde_json::json!(12345));
+    }
+
+    #[test]
+    fn ambiguous_normalized_secret_alias_is_rejected() {
+        let existing = vec![
+            IndexerField {
+                order: 0,
+                name: "api_key".to_string(),
+                value: serde_json::json!("first"),
+            },
+            IndexerField {
+                order: 1,
+                name: "api-key".to_string(),
+                value: serde_json::json!("second"),
+            },
+        ];
+        let (fields, errors) = parse_fields(
+            &serde_json::json!([{"name": "apiKey", "value": MASKED_VALUE}]),
+            Some(&existing),
+        );
+        assert_eq!(fields[0].value.as_str(), Some(MASKED_VALUE));
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.property_name == "fields[0].value")
+        );
     }
 
     struct RacingRepository {

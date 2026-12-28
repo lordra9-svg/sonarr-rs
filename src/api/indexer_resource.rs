@@ -108,6 +108,32 @@ mod tests {
     }
 
     #[test]
+    fn masks_normalized_secret_names_and_non_string_values() {
+        let fields = vec![
+            IndexerField {
+                order: 0,
+                name: "api_key".to_string(),
+                value: serde_json::json!(12345),
+            },
+            IndexerField {
+                order: 1,
+                name: "api-key".to_string(),
+                value: serde_json::json!({"nested": true}),
+            },
+            IndexerField {
+                order: 2,
+                name: "token".to_string(),
+                value: Value::Null,
+            },
+        ];
+
+        let masked = masked_fields(&fields);
+        assert_eq!(masked[0].value, Value::String(MASKED_VALUE.to_string()));
+        assert_eq!(masked[1].value, Value::String(MASKED_VALUE.to_string()));
+        assert_eq!(masked[2].value, Value::Null);
+    }
+
+    #[test]
     fn masks_secret_field_values_only_when_non_empty() {
         let fields = vec![
             IndexerField {
