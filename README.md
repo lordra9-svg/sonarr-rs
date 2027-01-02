@@ -10,6 +10,8 @@ Implemented so far:
 - `GET /api/v3/system/status` (Sonarr `SystemResource` shape)
 - `GET /api/v3/series` (optional `tvdbId` filter) and `POST /api/v3/series`
 - `GET /api/v3/series/{id}`, `PUT /api/v3/series/{id}`, `DELETE /api/v3/series/{id}`
+- `GET /api/v3/indexer`, `POST /api/v3/indexer`, `GET /api/v3/indexer/schema`, `POST /api/v3/indexer/test`
+- `GET /api/v3/indexer/{id}`, `PUT /api/v3/indexer/{id}`, `DELETE /api/v3/indexer/{id}`
 - `GET /api/v3/queue` (empty Sonarr paging envelope)
 - Sonarr v3 style `SeriesResource` responses, season monitoring, and validation failure arrays
 
@@ -27,6 +29,9 @@ Implemented:
 - SQLite storage with migrations
 - Sonarr v3-compatible series CRUD with `SeriesResource`, season monitoring,
   validation arrays, 201/202 status codes, and `Location` headers
+- Provider-style indexer CRUD for Newznab/Torznab with schema templates, test
+  endpoint, `?forceSave=true` support, and masked secret fields (secret-like
+  names, including `_`/`-` variants, with any non-empty value)
 - System status resource compatible with Sonarr v3
 - Empty queue paging envelope
 - Session-cookie and API-key authentication with first-run setup
@@ -36,7 +41,7 @@ Planned:
 
 - Series metadata lookup and refresh (TVDB/SkyHook-compatible provider)
 - More Sonarr v3 resources: `rootfolder`, `qualityprofile`, `languageprofile`, `tag`, `history`, `command`
-- Indexers and download clients
+- Download clients
 - Import pipeline and file organization
 - Quality profiles, naming configuration, and scheduler/task queue
 
@@ -79,6 +84,14 @@ POST   /api/v3/series
 GET    /api/v3/series/{id}
 PUT    /api/v3/series/{id}
 DELETE /api/v3/series/{id}
+
+GET    /api/v3/indexer
+POST   /api/v3/indexer
+GET    /api/v3/indexer/schema
+POST   /api/v3/indexer/test
+GET    /api/v3/indexer/{id}
+PUT    /api/v3/indexer/{id}
+DELETE /api/v3/indexer/{id}
 
 GET    /api/v3/queue
 ```
@@ -147,7 +160,7 @@ src/
   error.rs         API error and validation failure mapping
   models.rs        domain records and API-adjacent models
   repositories/    repository traits and SQLite implementation
-  services/        auth and series domain rules
+  services/        auth, series, and indexer domain rules
   state.rs         shared application state
   lib.rs           router construction
   main.rs          process startup and graceful shutdown

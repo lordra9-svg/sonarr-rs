@@ -1,8 +1,10 @@
 mod auth;
+mod indexer;
 mod rows;
 mod series;
 
 pub use auth::SqliteAuthRepository;
+pub use indexer::SqliteIndexerRepository;
 pub use series::SqliteSeriesRepository;
 
 use crate::repositories::RepositoryError;
